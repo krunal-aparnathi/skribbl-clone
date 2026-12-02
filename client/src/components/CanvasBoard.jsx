@@ -2,18 +2,26 @@ import { useRef, useEffect, useState, useCallback } from "react";
 import { socket } from "../socket";
 
 const COLORS = [
-  "#000000", "#ffffff", "#ef4444", "#f97316", "#eab308",
+  "#000000", "#64748b", "#ef4444", "#f97316", "#eab308",
   "#22c55e", "#06b6d4", "#3b82f6", "#8b5cf6", "#ec4899", "#78350f"
+];
+
+const BRUSH_SIZES = [
+  { label: "Fine", size: 3, preview: 6 },
+  { label: "Medium", size: 8, preview: 11 },
+  { label: "Bold", size: 16, preview: 17 },
 ];
 
 export default function CanvasBoard({ isDrawer, initialStrokes = [] }) {
   const canvasRef = useRef(null);
   const isDrawingRef = useRef(false);
 
-  const [color, setColor] = useState("#000000");
-  const [brushSize, setBrushSize] = useState(5);
+  const [activeColor, setActiveColor] = useState("#000000");
+  const [isEraser, setIsEraser] = useState(false);
+  const [brushSize, setBrushSize] = useState(8);
 
-  // Convert mouse/touch client coordinates to normalized [0, 1] space
+  const currentStrokeColor = isEraser ? "#ffffff" : activeColor;
+
   const getNormalizedCoords = (e) => {
     const canvas = canvasRef.current;
     const rect = canvas.getBoundingClientRect();
@@ -25,7 +33,6 @@ export default function CanvasBoard({ isDrawer, initialStrokes = [] }) {
     };
   };
 
-  // Helper to replay a full array of strokes (used on Undo & late join)
   const redrawAllStrokes = useCallback((strokes) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -63,15 +70,14 @@ export default function CanvasBoard({ isDrawer, initialStrokes = [] }) {
     redrawAllStrokes(initialStrokes);
   }, [initialStrokes, redrawAllStrokes]);
 
-  // Listen for incoming drawing events from other players
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
 
-    const onDrawStart = ({ x, y, color: strokeColor, size }) => {
+    const onDrawStart = ({ x, y, color, size }) => {
       ctx.beginPath();
-      ctx.strokeStyle = strokeColor;
+      ctx.strokeStyle = color;
       ctx.lineWidth = size;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
@@ -83,18 +89,14 @@ export default function CanvasBoard({ isDrawer, initialStrokes = [] }) {
       ctx.stroke();
     };
 
-    const onDrawEnd = () => {
-      ctx.closePath();
-    };
+    const onDrawEnd = () => ctx.closePath();
 
     const onCanvasClear = () => {
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     };
 
-    const onCanvasSync = ({ strokes }) => {
-      redrawAllStrokes(strokes);
-    };
+    const onCanvasSync = ({ strokes }) => redrawAllStrokes(strokes);
 
     socket.on("draw_start", onDrawStart);
     socket.on("draw_move", onDrawMove);
@@ -120,13 +122,13 @@ export default function CanvasBoard({ isDrawer, initialStrokes = [] }) {
     const ctx = canvas.getContext("2d");
 
     ctx.beginPath();
-    ctx.strokeStyle = color;
+    ctx.strokeStyle = currentStrokeColor;
     ctx.lineWidth = brushSize;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.moveTo(x * canvas.width, y * canvas.height);
 
-    socket.emit("draw_start", { x, y, color, size: brushSize });
+    socket.emit("draw_start", { x, y, color: currentStrokeColor, size: brushSize });
   };
 
   const handlePointerMove = (e) => {
@@ -147,23 +149,13 @@ export default function CanvasBoard({ isDrawer, initialStrokes = [] }) {
     socket.emit("draw_end");
   };
 
-  const handleUndo = () => {
-    if (!isDrawer) return;
-    socket.emit("draw_undo");
-  };
-
-  const handleClear = () => {
-    if (!isDrawer) return;
-    socket.emit("canvas_clear");
-  };
-
   return (
     <div className="canvas-wrapper">
       <canvas
         ref={canvasRef}
         width={800}
         height={500}
-        className={`drawing-canvas ${isDrawer ? "can-draw" : ""}`}
+        className={`drawing-canvas ${isDrawer ? (isEraser ? "can-erase" : "can-draw") : ""}`}
         onMouseDown={handlePointerDown}
         onMouseMove={handlePointerMove}
         onMouseUp={handlePointerUp}
@@ -175,54 +167,87 @@ export default function CanvasBoard({ isDrawer, initialStrokes = [] }) {
 
       {isDrawer && (
         <div className="toolbar">
-          <div className="color-palette">
-            {COLORS.map((c) => (
-              <button
-                key={c}
-                type="button"
-                className={`color-swatch ${color === c ? "active" : ""}`}
-                style={{ backgroundColor: c }}
-                onClick={() => setColor(c)}
-                title={c === "#ffffff" ? "Eraser" : c}
-              />
-            ))}
+          {/* Group 1: Color Swatches */}
+          <div className="tool-group">
+            <span className="tool-group-label">Color</span>
+            <div className="color-palette">
+              {COLORS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={`color-swatch ${!isEraser && activeColor === c ? "active" : ""}`}
+                  style={{ backgroundColor: c }}
+                  onClick={() => {
+                    setActiveColor(c);
+                    setIsEraser(false);
+                  }}
+                  aria-label={`Color ${c}`}
+                />
+              ))}
+            </div>
           </div>
 
-          <div className="brush-controls">
-            <button
-              type="button"
-              className={`tool-btn ${brushSize === 3 ? "active" : ""}`}
-              onClick={() => setBrushSize(3)}
-            >
-              Thin
-            </button>
-            <button
-              type="button"
-              className={`tool-btn ${brushSize === 8 ? "active" : ""}`}
-              onClick={() => setBrushSize(8)}
-            >
-              Medium
-            </button>
-            <button
-              type="button"
-              className={`tool-btn ${brushSize === 16 ? "active" : ""}`}
-              onClick={() => setBrushSize(16)}
-            >
-              Thick
-            </button>
-            <button
-              type="button"
-              className="tool-btn"
-              onClick={() => setColor("#ffffff")}
-            >
-              Eraser
-            </button>
-            <button type="button" className="tool-btn" onClick={handleUndo}>
-              Undo
-            </button>
-            <button type="button" className="tool-btn danger" onClick={handleClear}>
-              Clear
-            </button>
+          {/* Group 2: Stroke Thickness with Visual Dots */}
+          <div className="tool-group">
+            <span className="tool-group-label">Stroke</span>
+            <div className="tool-row">
+              {BRUSH_SIZES.map((b) => (
+                <button
+                  key={b.size}
+                  type="button"
+                  className={`tool-btn size-btn ${brushSize === b.size ? "active" : ""}`}
+                  onClick={() => setBrushSize(b.size)}
+                  title={`${b.label} (${b.size}px)`}
+                >
+                  <span
+                    className="size-dot"
+                    style={{
+                      width: `${b.preview}px`,
+                      height: `${b.preview}px`,
+                      backgroundColor: brushSize === b.size ? "#ffffff" : "#0f172a",
+                    }}
+                  />
+                  <span>{b.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Group 3: Mode & History Actions */}
+          <div className="tool-group">
+            <span className="tool-group-label">Tools</span>
+            <div className="tool-row">
+              <button
+                type="button"
+                className={`tool-btn ${!isEraser ? "active" : ""}`}
+                onClick={() => setIsEraser(false)}
+              >
+                ✏️ Pen
+              </button>
+              <button
+                type="button"
+                className={`tool-btn ${isEraser ? "active-eraser" : ""}`}
+                onClick={() => setIsEraser(true)}
+              >
+                🧽 Eraser
+              </button>
+              <button
+                type="button"
+                className="tool-btn"
+                onClick={() => socket.emit("draw_undo")}
+                title="Undo last stroke"
+              >
+                ↩️ Undo
+              </button>
+              <button
+                type="button"
+                className="tool-btn danger"
+                onClick={() => socket.emit("canvas_clear")}
+                title="Clear entire board"
+              >
+                🗑️ Clear
+              </button>
+            </div>
           </div>
         </div>
       )}
